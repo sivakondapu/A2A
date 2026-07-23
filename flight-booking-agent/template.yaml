@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Flight Booking A2A Agent on AWS App Runner
+
+Parameters:
+  OpenAIApiKey:
+    Type: String
+    NoEcho: true
+    Description: OpenAI API Key for the flight booking agent
+
+  ImageUri:
+    Type: String
+    Description: Full ECR image URI (e.g. 123456789012.dkr.ecr.us-east-1.amazonaws.com/flight-booking-agent:latest)
+
+  AgentBaseUrl:
+    Type: String
+    Default: ""
+    Description: >
+      Public HTTPS base URL for the agent (e.g. https://abc123.us-east-1.awsapprunner.com).
+      Leave empty on the first deploy, then re-deploy with the ServiceUrl output value.
+
+Conditions:
+  HasCustomBaseUrl: !Not [!Equals [!Ref AgentBaseUrl, ""]]
+
+Resources:
+  # IAM role that allows App Runner to pull images from ECR
+  AppRunnerECRAccessRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-ecr-access-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: build.apprunner.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess
+
+  FlightBookingAgentService:
+    Type: AWS::AppRunner::Service
+    Properties:
+      ServiceName: !Sub "${AWS::StackName}"
+      SourceConfiguration:
+        AuthenticationConfiguration:
+          AccessRoleArn: !GetAtt AppRunnerECRAccessRole.Arn
+        AutoDeploymentsEnabled: false
+        ImageRepository:
+          ImageIdentifier: !Ref ImageUri
+          ImageRepositoryType: ECR
+          ImageConfiguration:
+            Port: "8000"
+            RuntimeEnvironmentVariables:
+              - Name: OPENAI_API_KEY
+                Value: !Ref OpenAIApiKey
+              - Name: AGENT_HOST
+                Value: "0.0.0.0"
+              - Name: AGENT_PORT
+                Value: "8000"
+              - Name: AGENT_BASE_URL
+                Value: !If [HasCustomBaseUrl, !Ref AgentBaseUrl, ""]
+      InstanceConfiguration:
+        Cpu: "0.25 vCPU"
+        Memory: "0.5 GB"
+      HealthCheckConfiguration:
+        Protocol: HTTP
+        Path: /health
+        Interval: 10
+        Timeout: 5
+        HealthyThreshold: 1
+        UnhealthyThreshold: 5
+
+Outputs:
+  ServiceUrl:
+    Description: App Runner Service URL — use this as AgentBaseUrl on re-deploy
+    Value: !Sub "https://${FlightBookingAgentService.ServiceUrl}"
+
+  ServiceArn:
+    Description: App Runner Service ARN
+    Value: !GetAtt FlightBookingAgentService.ServiceArn
